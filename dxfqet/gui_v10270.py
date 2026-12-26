@@ -245,8 +245,8 @@ def install_eight_page_navigation(window):
  splitter.setStretchFactor(1,3)
  splitter.setSizes([560,840])
  al.addWidget(splitter,1)
- github='https://github.com/rdsivd/DXF-to-QET-Converter'
- raw='https://raw.githubusercontent.com/rdsivd/DXF-to-QET-Converter/main/README.md'
+ github='https://github.com/rdsivd/DXFtoQET-2026-27'
+ raw='https://raw.githubusercontent.com/rdsivd/DXFtoQET-2026-27/main/README.md'
  local_readme=Path(__file__).resolve().parent.parent/'README.md'
  if local_readme.is_file():
   try: readme.setMarkdown(local_readme.read_text(encoding='utf-8'))
@@ -271,7 +271,8 @@ def install_eight_page_navigation(window):
  signals=_ReadmeSignals(about)
  signals.ready.connect(readme.setMarkdown)
  QTimer.singleShot(0,lambda:QThreadPool.globalInstance().start(_ReadmeJob(signals)))
- inspector,il=page('DXF block Inspector','De bestaande inspector blijft bereikbaar vanuit de projectpagina.');il.addStretch()
+ # Reuse the real BlockInspector installed by Shell, not a duplicate placeholder.
+ inspector=window.block_inspector
  collections,cl=page('QET ELMT collections','Elementcollecties blijven beschikbaar in de bestaande converterinterface.');cl.addStretch()
  log, ll=page('Log','Algemeen proceslog voor ELMT- en projectconversie.')
  dock=getattr(window,'process_log_dock',None)
@@ -283,7 +284,9 @@ def install_eight_page_navigation(window):
  else:
   ll.addWidget(QLabel('Proceslog niet beschikbaar.'))
  # Existing stack order: Settings, ELMT, Project, Title blocks.
- for w in (inspector,collections,log,about):stack.addWidget(w)
+ assert stack.count()==5 and stack.widget(4) is inspector, 'Unexpected existing page order'
+ for w in (collections,log,about):stack.addWidget(w)
+ assert stack.count()==8 and stack.widget(7) is about, 'About page index mismatch'
 
  # GUI_COLLECTIONS_V10278: retain original conversion callbacks and models.
  from PySide6.QtWidgets import QSplitter, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QTabWidget
@@ -341,19 +344,28 @@ def install_eight_page_navigation(window):
  if old_panel is not None and old_panel is not legacy: old_panel.hide()
  # Hide only the old properties control, leaving About and preview intact.
  legacy.properties_button.hide()
+ # ELMT layout: keep four file actions on the first row; options on the second.
+ legacy_root=legacy.centralWidget().layout()
+ action_bar=legacy_root.itemAt(0).layout()
+ if action_bar is not None:
+  for option in (legacy.recursive,legacy.zip_scan):
+   action_bar.removeWidget(option)
+  legacy_root.removeWidget(legacy.overwrite)
+  options_row=QHBoxLayout()
+  options_row.addWidget(legacy.overwrite)
+  options_row.addSpacing(20)
+  options_row.addWidget(legacy.recursive)
+  options_row.addSpacing(20)
+  options_row.addWidget(legacy.zip_scan)
+  options_row.addStretch(1)
+  legacy_root.insertLayout(1,options_row)
  # Keep source/result and preview functional; give them available width.
  for splitter in legacy.findChildren(QSplitter):
   if splitter.count()==2 and splitter.widget(0) is legacy.preview_tabs:
    splitter.setSizes([1100,0])
  if legacy.preview_tabs.count()>2: legacy.preview_tabs.setTabVisible(2,False)
- # About: GitHub link below logo and resolve relative README image paths.
- logo_column=QWidget(about);logo_layout=QVBoxLayout(logo_column)
- splitter.replaceWidget(0,logo_column)
- logo_layout.addWidget(logo,1)
- github_link=QLabel('<a href="'+github+'">GitHub: DXF-to-QET-Converter</a>')
- github_link.setOpenExternalLinks(True)
- github_link.setAlignment(Qt.AlignmentFlag.AlignCenter)
- logo_layout.addWidget(github_link)
+ # Do not replace any LegacyWindow preview widgets with About logo widgets.
+ # The About page has its own independent logo panel below.
  from PySide6.QtCore import QUrl
  from PySide6.QtGui import QTextDocument
  import re as _re
@@ -414,8 +426,306 @@ def install_eight_page_navigation(window):
  try:signals.ready.disconnect(readme.setMarkdown)
  except (RuntimeError,TypeError):pass
  signals.ready.connect(render_readme)
+ # About: embedded GitHub README in Qt WebEngine, with QTextBrowser fallback.
+ # Keep the existing text browser and async loader for offline and missing WebEngine.
+ try:
+  from PySide6.QtWebEngineWidgets import QWebEngineView
+  web_readme=QWebEngineView(about)
+  web_readme.setObjectName('about_github_webpage')
+  web_readme.setMinimumWidth(200)
+  splitter.replaceWidget(1,web_readme)
+  readme.setParent(about)
+  readme.hide()
+  def _web_finished(ok):
+   if ok:
+    web_readme.page().runJavaScript("""(function(){
+      var style=document.getElementById('dxfqet-responsive-readme');
+      if(!style){style=document.createElement('style');style.id='dxfqet-responsive-readme';document.head.appendChild(style);}
+      style.textContent='article img, .markdown-body img {max-width:calc(100% - 40px) !important;height:auto !important;object-fit:contain;margin:20px !important;}';
+    })();""")
+   else:
+    splitter.replaceWidget(1,readme)
+    web_readme.hide()
+    readme.show()
+  web_readme.loadFinished.connect(_web_finished)
+  web_readme.setUrl(QUrl(github+'/blob/main/README.md'))
+ except (ImportError,RuntimeError) as exc:
+  # QTextBrowser remains fully functional when WebEngine is unavailable.
+  print('[ABOUT] WebEngine unavailable; using QTextBrowser:',exc)
+ # ABOUT_VISIBLE_V102715: create a clean visible panel without splitter.replaceWidget.
+ # The earlier replacement sequence could leave the About children invisible.
+ from PySide6.QtWidgets import QStackedWidget
+ about_visible=QWidget()
+ about_visible.setObjectName('about_visible_panel')
+ about_layout=QHBoxLayout(about_visible)
+ about_layout.setContentsMargins(12,12,12,12)
+ about_split=QSplitter(Qt.Orientation.Horizontal,about_visible)
+ about_layout.addWidget(about_split,1)
+ logo_panel=QWidget()
+ logo_box=QVBoxLayout(logo_panel)
+ logo_box.setContentsMargins(20,20,20,20)
+ logo_view=QLabel()
+ logo_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+ logo_file=Path(__file__).resolve().parent/'dxftoqet_logo.png'
+ logo_pix=QPixmap(str(logo_file))
+ if logo_pix.isNull():
+  logo_view.setText('DXF to QET Converter')
+ else:
+  logo_view.setPixmap(logo_pix.scaled(430,430,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation))
+ logo_box.addWidget(logo_view,1)
+ link=QLabel('<a href="'+github+'">GitHub: DXFtoQET-2026-27</a>')
+ link.setOpenExternalLinks(True)
+ link.setAlignment(Qt.AlignmentFlag.AlignCenter)
+ logo_box.addWidget(link)
+ about_split.addWidget(logo_panel)
+ right_pages=QStackedWidget()
+ right_pages.setObjectName('about_readme_stack')
+ fallback=QTextBrowser()
+ fallback.setObjectName('about_readme_fallback')
+ fallback.setOpenExternalLinks(True)
+ fallback.setStyleSheet('QTextBrowser {background: white; padding: 20px;}')
+ fallback.setHtml('<h2>DXF to QET Converter</h2><p>GitHub README: <a href="'+github+'/blob/main/README.md">Open README on GitHub</a></p><p>Online inhoud wordt geladen...</p>')
+ if local_readme.is_file():
+  try: fallback.setMarkdown(local_readme.read_text(encoding='utf-8'))
+  except OSError: pass
+ signals.ready.connect(fallback.setMarkdown)
+ right_pages.addWidget(fallback)
+ try:
+  from PySide6.QtWebEngineWidgets import QWebEngineView
+  about_web=QWebEngineView()
+  right_pages.addWidget(about_web)
+  def on_about_load(ok):
+   if ok:
+    right_pages.setCurrentWidget(about_web)
+    about_web.page().runJavaScript("""(function(){let s=document.createElement('style');s.textContent='.markdown-body img {max-width:calc(100% - 40px) !important;height:auto !important;margin:20px !important;}';document.head.appendChild(s);})();""")
+   else:
+    right_pages.setCurrentWidget(fallback)
+  about_web.loadFinished.connect(on_about_load)
+  about_web.setUrl(QUrl(github+'/blob/main/README.md'))
+ except (ImportError,RuntimeError):
+  pass
+ about_split.addWidget(right_pages)
+ about_split.setStretchFactor(0,2)
+ about_split.setStretchFactor(1,3)
+ about_split.setSizes([520,780])
+ # Replace only the About page; keep every other stack widget untouched.
+ assert stack.widget(7) is about, 'About page index changed unexpectedly'
+ stack.removeWidget(about)
+ stack.insertWidget(7,about_visible)
+ assert stack.count()==8 and stack.widget(7) is about_visible
+ # MOVE_QET_PROJECT_VIEWER_V102717: GUI-only move from ELMT to project page.
+ # Keep the same ProjectViewer instance and its load_project functionality.
+ project_view=legacy.project_viewer
+ old_project_tab=legacy.preview_tabs.indexOf(project_view)
+ if old_project_tab>=0:
+  legacy.preview_tabs.removeTab(old_project_tab)
+ project_host=window.dxf.parentWidget()
+ if not isinstance(project_host,QSplitter):
+  raise RuntimeError('Expected DXF project preview inside QSplitter; refusing to move viewer')
+ project_index=project_host.indexOf(window.dxf)
+ if project_index<0:
+  raise RuntimeError('DXF project preview not found in its splitter')
+ project_tabs=QTabWidget()
+ project_tabs.setObjectName('project_preview_tabs')
+ project_host.replaceWidget(project_index,project_tabs)
+ project_tabs.addTab(window.dxf,'DXF preview')
+ project_tabs.addTab(project_view,'QET project viewer')
+ project_tabs.setCurrentWidget(window.dxf)
+ # Preserve the existing project load callback, but select its new tab/page.
+ original_show_qet_project=legacy.show_qet_project
+ def show_project_in_new_location(path):
+  original_show_qet_project(path)
+  project_tabs.setCurrentWidget(project_view)
+  stack.setCurrentIndex(2)
+ legacy.show_qet_project=show_project_in_new_location
+ # PROJECT_LAYOUT_V102718: use existing controls and viewers in 3 columns.
+ from PySide6.QtWidgets import QComboBox, QCheckBox
+ old_project=stack.widget(2)
+ new_project=QWidget()
+ new_project.setObjectName('dxf_to_qet_project_layout')
+ pl=QVBoxLayout(new_project)
+ pl.setContentsMargins(12,8,12,8)
+ pl.setSpacing(7)
+ # Block display control remains connected to its original callback.
+ display_mode=next((w for w in old_project.findChildren(QComboBox)
+                    if w.findText('Conversion mode')>=0),None)
+ if display_mode is not None:
+  mode_row=QHBoxLayout();mode_row.addWidget(QLabel('Block display:'))
+  mode_row.addWidget(display_mode);mode_row.addStretch(1);pl.addLayout(mode_row)
+ # Existing title-block, column, row and header controls.
+ title_bar=window.project_titleblock_combo.parentWidget()
+ if title_bar is not None:
+  pl.addWidget(title_bar)
+ action_names=('Add DXF files','Add folder','Remove selection','Clear list',
+               'Convert to QET projects','Analyze frames and layers')
+ action_buttons=[]
+ for name in action_names:
+  matches=[b for b in old_project.findChildren(QPushButton) if b.text()==name]
+  if not matches:raise RuntimeError('Project action missing: '+name)
+  action_buttons.append(matches[-1])
+ actions=QHBoxLayout()
+ for button in action_buttons:
+  button.show();actions.addWidget(button,1)
+ pl.addLayout(actions)
+ opts=QHBoxLayout()
+ for name in ('overwrite','subfolders','zip_sources'):
+  cb=getattr(window,'project_'+name+'_v092')
+  cb.show();opts.addWidget(cb)
+ opts.addStretch(1);pl.addLayout(opts)
+ # Left = active converter source list; center = preview; right = QET output.
+ columns=QSplitter(Qt.Orientation.Horizontal)
+ source_pane=QWidget();sl=QVBoxLayout(source_pane);sl.setContentsMargins(0,0,0,0)
+ sl.addWidget(QLabel('DXF project source files'))
+ project_sources=legacy.project_files
+ project_sources.setMaximumHeight(16777215)
+ project_sources.show();sl.addWidget(project_sources,1)
+ columns.addWidget(source_pane)
+ center_pane=QWidget();clay=QVBoxLayout(center_pane);clay.setContentsMargins(0,0,0,0)
+ clay.addWidget(QLabel('Preview selected DXF or QET project'))
+ project_tabs.setParent(center_pane)
+ project_tabs.setMinimumHeight(260)
+ # Keep the existing QET output preview and its load() callback accessible.
+ # Keep the legacy QET output view object intact, but do not add a redundant tab.
+ clay.addWidget(project_tabs,1)
+ columns.addWidget(center_pane)
+ output_pane=QWidget();ol=QVBoxLayout(output_pane);ol.setContentsMargins(0,0,0,0)
+ ol.addWidget(QLabel('QET project output files'))
+ outputs=window.project_output_v091
+ outputs.setMaximumHeight(16777215)
+ outputs.show();ol.addWidget(outputs,1)
+ columns.addWidget(output_pane)
+ columns.setStretchFactor(0,1);columns.setStretchFactor(1,3);columns.setStretchFactor(2,1)
+ columns.setSizes([260,780,260])
+ pl.addWidget(columns,1)
+ # Existing source and output preview handlers remain connected.
+ project_sources.itemClicked.connect(lambda item:project_tabs.setCurrentWidget(window.dxf))
+ def show_selected_qet_in_project_viewer(item,previous=None):
+  if item is None:return
+  from pathlib import Path
+  path=item.data(Qt.ItemDataRole.UserRole) or item.text()
+  if not path or not Path(str(path)).is_file():return
+  try:
+   project_view.load_project(str(path))
+   project_tabs.setCurrentWidget(project_view)
+  except Exception as exc:
+   window.statusBar().showMessage('QET project viewer: '+str(exc))
+ outputs.currentItemChanged.connect(show_selected_qet_in_project_viewer)
+
+ # Keep frame-block configuration accessible without disturbing conversion logic.
+ frame=legacy.frame_block_names
+ frame_row=QHBoxLayout();frame_row.addWidget(QLabel('Frame block names:'))
+ frame_row.addWidget(frame,1);pl.addLayout(frame_row)
+ stack.removeWidget(old_project)
+ stack.insertWidget(2,new_project)
+ assert stack.count()==8 and stack.widget(2) is new_project
+ # SETTINGS_LAYOUT_V102720: reorganize existing controls, never duplicate data fields.
+ from PySide6.QtWidgets import QGroupBox,QFormLayout,QScrollArea,QLineEdit
+ old_settings=stack.widget(0)
+ settings_new=QWidget()
+ settings_new.setObjectName('settings_layout_v102720')
+ settings_outer=QVBoxLayout(settings_new)
+ settings_outer.setContentsMargins(12,8,12,8)
+ settings_scroll=QScrollArea()
+ settings_scroll.setWidgetResizable(True)
+ settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+ settings_outer.addWidget(settings_scroll,1)
+ settings_body=QWidget()
+ settings_scroll.setWidget(settings_body)
+ sb=QVBoxLayout(settings_body)
+ sb.setContentsMargins(6,6,12,12)
+ sb.setSpacing(10)
+ sb.addWidget(QLabel('De bestaande converterinstellingen blijven behouden.'))
+ sb.addWidget(QLabel('Deze GUI-shell wijzigt geen project- of ELMT-conversiecode.'))
+ # Predefined title blocks: keep both existing edit fields and Browse handlers.
+ title_group=next((g for g in old_settings.findChildren(QGroupBox)
+                   if g.title()=='Predefined title blocks'),None)
+ if title_group is None:raise RuntimeError('Predefined title blocks group not found')
+ title_group.setMinimumHeight(92)
+ sb.addWidget(title_group)
+ # Match the title-block two-row visual for collection directories.
+ collection_group=QGroupBox('QET element collections')
+ collection_form=QFormLayout(collection_group)
+ collection_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+ collection_form.setHorizontalSpacing(12)
+ collection_form.setVerticalSpacing(8)
+ for label,field in (('User collection directory',legacy.user_collection),
+                     ('Company collection directory',legacy.company_collection)):
+  row=QWidget();row_layout=QHBoxLayout(row)
+  row_layout.setContentsMargins(0,0,0,0)
+  row_layout.setSpacing(8)
+  row_layout.addWidget(field,1)
+  browse=QPushButton('Browse...')
+  browse.clicked.connect(lambda checked=False,target=field:legacy.choose_collection(target))
+  row_layout.addWidget(browse)
+  collection_form.addRow(label,row)
+ sb.addWidget(collection_group)
+ conversion_group=QGroupBox('Conversion settings')
+ conversion_layout=QVBoxLayout(conversion_group)
+ conversion_layout.setSpacing(8)
+ output_row=QHBoxLayout();output_row.setSpacing(8)
+ output_row.addWidget(QLabel('Output directory'))
+ output_row.addWidget(legacy.output,1)
+ browse_output=QPushButton('Browse')
+ browse_output.clicked.connect(legacy.select_output)
+ output_row.addWidget(browse_output)
+ open_output=QPushButton('Open output folder')
+ open_output.clicked.connect(legacy.open_output_folder)
+ output_row.addWidget(open_output)
+ conversion_layout.addLayout(output_row)
+ scale_row=QHBoxLayout();scale_row.addWidget(QLabel('Scale'))
+ scale_row.addWidget(legacy.scale_value)
+ scale_row.addStretch(1)
+ conversion_layout.addLayout(scale_row)
+ style_group=next((g for g in old_settings.findChildren(QGroupBox)
+                  if g.title()=='QET line style per block depth'),None)
+ if style_group is None:
+  style_group=next((g for g in old_settings.findChildren(QGroupBox)
+                    if g.title()=='QET line style per block depth'),None)
+ if style_group is None:raise RuntimeError('QET line style group not found')
+ conversion_layout.addWidget(style_group)
+ cad_row=QHBoxLayout();cad_row.setSpacing(8)
+ cad_row.addWidget(QLabel('DXF application (optional)'))
+ cad_row.addWidget(legacy.dxf_application,1)
+ cad_browse=QPushButton('Browse application')
+ cad_browse.clicked.connect(legacy.browse_dxf_application)
+ cad_row.addWidget(cad_browse)
+ conversion_layout.addLayout(cad_row)
+ sb.addWidget(conversion_group)
+ actions=QHBoxLayout()
+ save=QPushButton('Save settings');save.clicked.connect(legacy.save_settings)
+ cancel=QPushButton('Cancel changes');cancel.clicked.connect(legacy.cancel_settings)
+ actions.addWidget(save);actions.addWidget(cancel)
+ sb.addLayout(actions)
+ sb.addStretch(1)
+ # SETTINGS_VERTICAL_ALIGNMENT_V102721: give group titles their own vertical space.
+ for group in (title_group,collection_group,conversion_group,style_group):
+  group.setStyleSheet('QGroupBox { margin-top: 16px; padding-top: 6px; } '
+                      'QGroupBox::title { subcontrol-origin: margin; '
+                      'subcontrol-position: top left; left: 10px; padding: 0 5px; }')
+  group_layout=group.layout()
+  if group_layout is not None:
+   group_layout.setContentsMargins(10,20,10,10)
+   group_layout.setSpacing(8)
+ for form in (title_group.layout(),collection_form):
+  if isinstance(form,QFormLayout):
+   form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+   form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
+   form.setHorizontalSpacing(12)
+   form.setVerticalSpacing(8)
+ # Labels align with the center of their corresponding input controls.
+ for label in settings_new.findChildren(QLabel):
+  label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+ for field in (legacy.user_collection,legacy.company_collection,legacy.output,
+               legacy.dxf_application):
+  field.setMinimumHeight(26)
+ for row in (title_group,collection_group):
+  row.setMinimumHeight(110)
+ sb.setSpacing(12)
+ stack.removeWidget(old_settings)
+ stack.insertWidget(0,settings_new)
+ assert stack.count()==8 and stack.widget(0) is settings_new
  labels=['Settings','DXF to ELMT conversion','DXF to QET conversion','DXF block Inspector','QET ELMT collections','QET Title blocks','Log','About']
- indices=[0,1,2,4,6,3,7,8]
+ indices=[0,1,2,4,5,3,6,7]
  buttons=[]
  for title,idx in zip(labels,indices):
   btn=QPushButton(title);btn.setCheckable(True);btn.setMinimumHeight(42);nav.addWidget(btn)
